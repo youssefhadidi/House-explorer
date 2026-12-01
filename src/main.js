@@ -95,7 +95,7 @@ $('sheet-toggle').addEventListener('click', () => setSheet(!document.body.classL
 // ---------------------------------------------------------------------------
 // Rendu
 // ---------------------------------------------------------------------------
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+const renderer = new THREE.WebGLRenderer({ antialias: true, stencil: true }); // stencil : remplissage de la coupe
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.toneMapping = THREE.NeutralToneMapping;
@@ -147,15 +147,41 @@ ground.receiveShadow = true;
 scene.add(ground);
 let grid = null;
 
-// « poché » : l'intérieur des murs coupés apparaît plein et sombre, comme sur un plan
-const pocheMaterial = new THREE.MeshBasicMaterial({
-  color: 0x30353d,
-  side: THREE.BackSide,
-  polygonOffset: true,
-  polygonOffsetFactor: -1,
-  polygonOffsetUnits: -1,
-});
-let pocheMeshes = []; // affichés seulement pour les objets traversés par le plan de coupe
+// « poché » : l'intérieur des murs coupés apparaît plein et sombre, comme sur un plan.
+// Chaque objet coupé compte dans le stencil (+1 par face arrière, −1 par face avant) ; un plan
+// sombre posé à la hauteur de coupe n'est dessiné que là où le compte est non nul, c.-à-d. dans
+// la matière. Contrairement à l'affichage des faces arrière, rien ne se superpose au remplissage :
+// pas de scintillement quand un mur, un doublage ou une marche affleure juste dessous.
+const stencilPass = (side, op) =>
+  new THREE.MeshBasicMaterial({
+    side,
+    colorWrite: false,
+    depthWrite: false,
+    depthTest: false,
+    stencilWrite: true,
+    stencilFunc: THREE.AlwaysStencilFunc,
+    stencilFail: op,
+    stencilZFail: op,
+    stencilZPass: op,
+  });
+const pocheBack = stencilPass(THREE.BackSide, THREE.IncrementWrapStencilOp);
+const pocheFront = stencilPass(THREE.FrontSide, THREE.DecrementWrapStencilOp);
+const pocheCap = new THREE.Mesh(
+  new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
+  new THREE.MeshBasicMaterial({
+    color: 0x30353d,
+    stencilWrite: true,
+    stencilRef: 0,
+    stencilFunc: THREE.NotEqualStencilFunc,
+    stencilFail: THREE.ReplaceStencilOp, // remet le compte à zéro au passage
+    stencilZFail: THREE.ReplaceStencilOp,
+    stencilZPass: THREE.ReplaceStencilOp,
+  }),
+);
+pocheCap.renderOrder = 2; // après les passes stencil (1), elles-mêmes après la maquette (0)
+pocheCap.visible = false;
+pocheCap.raycast = () => {};
+let pocheMeshes = []; // passes stencil, actives seulement pour les objets traversés par le plan de coupe
 const cutPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
 
 // caméras
@@ -323,19 +349,23 @@ function setHouse(root, { keepView }) {
 
   pocheMeshes = [];
   for (const mesh of house.meshes) {
-    const glass = house.info.get(mesh).kind === 'glass';
+    const entry = house.info.get(mesh);
+    const glass = entry.kind === 'glass';
     mesh.castShadow = !glass;
     mesh.receiveShadow = true;
-    if (!glass) {
-      const back = new THREE.Mesh(mesh.geometry, pocheMaterial);
-      back.userData.poche = true;
-      back.userData.box = house.info.get(mesh).box;
-      back.visible = false;
-      pocheMeshes.push(back);
-      back.raycast = () => {};
-      mesh.add(back);
+    if (!entry.closed) continue; // une surface ouverte (terrain) fausserait le compte
+    for (const material of [pocheBack, pocheFront]) {
+      const pass = new THREE.Mesh(mesh.geometry, material);
+      pass.userData.poche = true;
+      pass.userData.box = entry.box;
+      pass.visible = false;
+      pass.renderOrder = 1;
+      pass.raycast = () => {};
+      pocheMeshes.push(pass);
+      mesh.add(pass);
     }
   }
+  scene.add(pocheCap);
 
   // collisions (le mobilier masqué ne bloque pas)
   applyFurnitureVisibility();
@@ -351,6 +381,8 @@ function setHouse(root, { keepView }) {
   const center = box.getCenter(new THREE.Vector3());
   const size = box.getSize(new THREE.Vector3());
   const radius = Math.max(size.x, size.y, size.z, 4);
+  pocheCap.position.set(center.x, pocheCap.position.y, center.z);
+  pocheCap.scale.set(size.x + 2, 1, size.z + 2);
   ground.position.set(center.x, house.groundY - 0.004, center.z);
   ground.scale.setScalar(radius * 12);
   scene.fog.near = radius * 3;
@@ -597,6 +629,9 @@ function setCut(height) {
     const b = p.userData.box;
     p.visible = height !== null && b.min.y < height && b.max.y > height;
   }
+  // le plan de remplissage, un millimètre sous la coupe pour ne pas être lui-même coupé
+  pocheCap.visible = height !== null;
+  if (height !== null) pocheCap.position.y = height - 0.001;
 }
 
 // ---------------------------------------------------------------------------

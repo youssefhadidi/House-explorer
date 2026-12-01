@@ -69,6 +69,40 @@ export function forEachWorldTriangle(mesh, cb) {
 }
 
 /**
+ * Vrai si le maillage est (presque) fermé : chaque arête est parcourue autant de fois dans un
+ * sens que dans l'autre. Quelques arêtes orphelines (jonctions en T) sont tolérées ; une
+ * surface ouverte (terrain, pan isolé) ne l'est pas. Sert au remplissage de la coupe.
+ */
+export function isClosedMesh(mesh) {
+  const pos = mesh.geometry?.attributes?.position;
+  if (!pos) return false;
+  const index = mesh.geometry.index;
+  const count = index ? index.count : pos.count;
+  const ids = new Map();
+  const vid = (i) => {
+    const k = `${Math.round(pos.getX(i) * 1e4)},${Math.round(pos.getY(i) * 1e4)},${Math.round(pos.getZ(i) * 1e4)}`;
+    let id = ids.get(k);
+    if (id === undefined) ids.set(k, (id = ids.size));
+    return id;
+  };
+  const edges = new Map();
+  const v = [0, 0, 0];
+  for (let t = 0; t + 2 < count; t += 3) {
+    for (let j = 0; j < 3; j++) v[j] = vid(index ? index.getX(t + j) : t + j);
+    for (let j = 0; j < 3; j++) {
+      const a = v[j];
+      const b = v[(j + 1) % 3];
+      const k = a < b ? a * 4194304 + b : b * 4194304 + a;
+      edges.set(k, (edges.get(k) ?? 0) + (a < b ? 1 : -1));
+    }
+  }
+  if (!edges.size) return false;
+  let open = 0;
+  for (const c of edges.values()) if (c !== 0) open++;
+  return open / edges.size < 0.1;
+}
+
+/**
  * Surface du dessus d'une dalle ou d'un pan de toit (m², pente comprise) et point d'étiquette.
  * L'emprise est quadrillée (~3 cm) ; pour chaque case on garde la face la plus haute.
  * Robuste aux pièces en L, aux pans inclinés, aux morceaux superposés et au sens des faces.
@@ -252,6 +286,7 @@ export function analyzeHouse(root) {
     }
     entry.mesh = mesh;
     entry.box = mbox;
+    entry.closed = entry.kind !== 'glass' && isClosedMesh(mesh);
     info.set(mesh, entry);
   }
 

@@ -95,8 +95,70 @@ $('sheet-toggle').addEventListener('click', () => setSheet(!document.body.classL
 // ---------------------------------------------------------------------------
 // Rendu
 // ---------------------------------------------------------------------------
-const renderer = new THREE.WebGLRenderer({ antialias: true, stencil: true }); // stencil : remplissage de la coupe
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+const renderer = new THREE.WebGLRenderer({
+  antialias: true,
+  stencil: true, // stencil : remplissage de la coupe
+  powerPreference: 'high-performance', // carte graphique dédiée si la machine en a une
+});
+
+// --- rendu à la demande : on ne redessine que si quelque chose a changé ------------------
+// et la carte d'ombres (passe coûteuse) seulement quand le soleil ou la maquette changent.
+let needsRender = true;
+let shadowsDirty = true;
+const invalidate = () => (needsRender = true);
+const invalidateShadows = () => {
+  shadowsDirty = true;
+  needsRender = true;
+};
+
+// --- résolution adaptative : si l'image n'est pas fluide, on baisse la définition ---------
+const quality = {
+  max: Math.min(window.devicePixelRatio, 2),
+  min: Math.max(0.75, Math.min(window.devicePixelRatio, 2) * 0.5),
+  ratio: Math.min(window.devicePixelRatio, 2),
+  cap: Math.min(window.devicePixelRatio, 2), // plafond abaissé si une remontée a échoué
+  frames: 0,
+  time: 0,
+  good: 0,
+  raised: false,
+};
+function setQuality(ratio) {
+  quality.ratio = ratio;
+  renderer.setPixelRatio(ratio);
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  invalidate();
+}
+/** Mesure la fluidité sur des images rendues consécutivement (rendu continu en cours). */
+function trackFrame(dtMs) {
+  const q = quality;
+  if (dtMs > 100) {
+    q.frames = q.time = 0; // onglet en arrière-plan, chargement…
+    return;
+  }
+  q.frames++;
+  q.time += dtMs;
+  if (q.time < 1000) return;
+  const fps = (q.frames * 1000) / q.time;
+  q.frames = q.time = 0;
+  if (fps < 45 && q.ratio > q.min) {
+    const next = Math.max(q.min, q.ratio * 0.8);
+    if (q.raised) q.cap = next; // la remontée précédente était de trop : on ne la retente pas
+    q.raised = false;
+    q.good = 0;
+    setQuality(next);
+  } else if (fps >= 57 && q.ratio < q.cap) {
+    q.raised = false;
+    if (++q.good >= 3) {
+      q.good = 0;
+      q.raised = true;
+      setQuality(Math.min(q.cap, q.ratio / 0.8));
+    }
+  } else {
+    q.good = 0;
+    q.raised = false;
+  }
+}
+renderer.setPixelRatio(quality.ratio);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.toneMapping = THREE.NeutralToneMapping;
 renderer.toneMappingExposure = 0.92;
@@ -200,6 +262,7 @@ controls.screenSpacePanning = false; // le pan glisse sur le plan horizontal
 controls.maxPolarAngle = Math.PI * 0.495;
 controls.minDistance = 0.5;
 controls.maxDistance = 400;
+controls.addEventListener('change', invalidate);
 
 // repère du visiteur sur la mini-carte (couche 1 : invisible dans la vue principale)
 const marker = new THREE.Group();
@@ -485,6 +548,7 @@ function applyFurnitureVisibility() {
   const furniture = state.house?.furniture ?? [];
   $('furniture-opt').hidden = !furniture.length;
   for (const m of furniture) m.visible = state.furniture;
+  invalidateShadows();
 }
 
 function setFurniture(on) {
@@ -579,6 +643,7 @@ function setLevelVisible(lv, visible) {
 
 /** Applique la visibilité des étages, la coupe, les étiquettes et l'état de l'interface. */
 function applyView() {
+  invalidateShadows(); // étages masqués et coupe changent aussi les ombres portées
   const house = state.house;
   const walk = state.mode === 'walk';
   document.body.classList.toggle('mode-walk', walk);
@@ -687,6 +752,7 @@ function frameView(levelIndex, animate) {
 
 function updateTween(now) {
   if (!tween) return;
+  invalidate();
   const t = Math.min(1, (now - tween.t0) / tween.dur);
   const e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
   orbitCam.position.lerpVectors(tween.fromPos, tween.toPos, e);
@@ -1117,6 +1183,7 @@ function applySun() {
   if (grid) grid.material.opacity = 0.1 + 0.45 * day; // les lignes ne sont pas éclairées : on les estompe la nuit
   sun.position.copy(frame.center).addScaledVector(sunDir, frame.radius * 2);
   sun.target.position.copy(frame.center);
+  invalidateShadows();
   updateSunUi();
 }
 
@@ -1262,6 +1329,7 @@ function updateWalkView() {
   walkCam.fov = THREE.MathUtils.clamp(v, FOV_V_MIN, FOV_V_MAX);
   walkCam.aspect = aspect;
   walkCam.updateProjectionMatrix();
+  invalidate();
   if (state.walker) state.walker.body.eye = eyeHeight();
 
   // le curseur s'arrête là où l'écran ne peut pas montrer plus large (≈ 67° sur un téléphone en portrait)
@@ -1377,8 +1445,12 @@ window.addEventListener('resize', () => {
 });
 
 let last = performance.now();
+let renderedLast = false; // l'image précédente a-t-elle été dessinée ? (mesure de fluidité)
+const lastWalk = { x: Infinity, y: 0, z: 0, yaw: 0, pitch: 0 };
+const moved = (a, b) => Math.abs(a - b) > 1e-5;
 renderer.setAnimationLoop((now) => {
-  const dt = Math.min(0.05, (now - last) / 1000);
+  const dtMs = now - last;
+  const dt = Math.min(0.05, dtMs / 1000);
   last = now;
   const walk = state.mode === 'walk' && state.house;
 
@@ -1397,16 +1469,31 @@ renderer.setAnimationLoop((now) => {
     walkCam.position.set(w.feet.x, w.eyeY, w.feet.z);
     walkCam.rotation.set(w.pitch, w.yaw, 0);
     updateHud();
+    const p = walkCam.position;
+    if (moved(p.x, lastWalk.x) || moved(p.y, lastWalk.y) || moved(p.z, lastWalk.z) || moved(w.yaw, lastWalk.yaw) || moved(w.pitch, lastWalk.pitch)) {
+      Object.assign(lastWalk, { x: p.x, y: p.y, z: p.z, yaw: w.yaw, pitch: w.pitch });
+      invalidate();
+    }
   } else {
     updateTween(now);
-    controls.update();
+    controls.update(); // émet « change » (-> invalidate) tant que la caméra bouge, amorti compris
   }
+  updateCompass();
 
-  renderer.shadowMap.needsUpdate = true;
+  if (!needsRender) {
+    renderedLast = false;
+    return;
+  }
+  if (renderedLast) trackFrame(dtMs);
+  needsRender = false;
+  renderedLast = true;
+
+  // la carte d'ombres n'est recalculée que pour la vue principale, et seulement si besoin
+  renderer.shadowMap.needsUpdate = shadowsDirty;
+  shadowsDirty = false;
   renderer.render(scene, walk ? walkCam : orbitCam);
   if (walk) renderMinimap();
   else labelRenderer.render(scene, orbitCam);
-  updateCompass();
 });
 
 // ---------------------------------------------------------------------------
@@ -1418,7 +1505,7 @@ renderModelSelect();
 syncPlaceInputs();
 applySun();
 applyView();
-if (import.meta.env.DEV) window.__houseExplorer = { state }; // inspection depuis la console (dev uniquement)
+if (import.meta.env.DEV) window.__houseExplorer = { state, quality }; // inspection depuis la console (dev uniquement)
 {
   const preferred = state.models.find((m) => m.url === saved.model) ?? state.models[0];
   if (preferred) loadModel(preferred);

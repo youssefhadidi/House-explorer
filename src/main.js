@@ -836,9 +836,27 @@ $('mode-orbit').addEventListener('click', () => setMode('orbit'));
 $('mode-walk').addEventListener('click', () => state.mode !== 'walk' && enterWalk());
 
 // --- souris : regard ------------------------------------------------------
+const LOOK_SENS = 0.0014; // radians par pixel de souris
+const LOOK_SPIKE = 250; // px : au-delà, c'est un faux saut du navigateur (bug Chrome), on l'ignore
+
 function requestLock() {
-  const p = renderer.domElement.requestPointerLock?.();
-  if (p && typeof p.catch === 'function') p.catch(() => {}); // refus : on reste en « glisser pour regarder »
+  const el = renderer.domElement;
+  if (!el.requestPointerLock) return;
+  // unadjustedMovement : mouvements bruts, sans l'accélération de Windows
+  // (sinon un geste rapide fait tourner beaucoup plus qu'un geste lent de même amplitude)
+  let p;
+  try {
+    p = el.requestPointerLock({ unadjustedMovement: true });
+  } catch {
+    p = el.requestPointerLock();
+  }
+  if (p && typeof p.catch === 'function') {
+    p.catch((err) => {
+      // option non gérée (ex. Linux / anciens navigateurs) : verrouillage classique
+      if (err?.name === 'NotSupportedError') el.requestPointerLock()?.catch?.(() => {});
+      // autre refus : on reste en « glisser pour regarder »
+    });
+  }
 }
 
 let unlockedAt = 0;
@@ -885,9 +903,11 @@ window.addEventListener('mousemove', (e) => {
   if (state.mode !== 'walk') return;
   const locked = document.pointerLockElement === renderer.domElement;
   if (!locked && !dragLook) return;
+  const dx = e.movementX, dy = e.movementY;
+  if (Math.abs(dx) > LOOK_SPIKE || Math.abs(dy) > LOOK_SPIKE) return;
   const w = state.walker;
-  w.yaw -= e.movementX * 0.0022;
-  w.pitch = THREE.MathUtils.clamp(w.pitch - e.movementY * 0.0022, -1.45, 1.45);
+  w.yaw -= dx * LOOK_SENS;
+  w.pitch = THREE.MathUtils.clamp(w.pitch - dy * LOOK_SENS, -1.45, 1.45);
 });
 
 // --- clavier ---------------------------------------------------------------

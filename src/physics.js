@@ -262,6 +262,7 @@ export function findSpot(collider, house, levelIndex, near = null, body = BODY) 
         const z = c.z + Math.sin(a) * radius;
         const g = collider.groundBelow(x, c.y + 1.0, z);
         if (!g || Math.abs(g.y - c.y) > 0.6) continue;
+        if (g.mesh && house.info.get(g.mesh)?.kind === 'furniture') continue; // pas debout sur un lit ou une table
         p.set(x, g.y, z);
         if (collider.isFree(p, body)) return p.clone();
       }

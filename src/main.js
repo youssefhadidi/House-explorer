@@ -27,6 +27,7 @@ const state = {
   cut: saved.cut ?? true,
   cutHeight: saved.cutHeight ?? 1.2,
   labels: saved.labels ?? true,
+  furniture: saved.furniture ?? true,
   sun: {
     period: PERIODS.some((p) => p.id === saved.sun?.period) ? saved.sun.period : 'ete',
     hour: Number.isFinite(saved.sun?.hour) ? saved.sun.hour : 15,
@@ -56,6 +57,7 @@ function persist() {
         cut: state.cut,
         cutHeight: state.cutHeight,
         labels: state.labels,
+        furniture: state.furniture,
         model: state.current?.url ?? saved.model,
         sun: { period: state.sun.period, hour: state.sun.hour, collapsed: state.sun.collapsed },
         lat: state.lat,
@@ -335,8 +337,9 @@ function setHouse(root, { keepView }) {
     }
   }
 
-  // collisions
-  state.collider = new Collider(house.meshes, { groundY: house.groundY });
+  // collisions (le mobilier masqué ne bloque pas)
+  applyFurnitureVisibility();
+  state.collider = buildCollider(house);
   const walkerPos = state.walker?.feet.clone();
   const walkerYaw = state.walker?.yaw;
   const walkerPitch = state.walker?.pitch ?? 0;
@@ -436,6 +439,37 @@ function setHouse(root, { keepView }) {
     frameView(-1, false);
   }
   applyView();
+}
+
+// ---------------------------------------------------------------------------
+// Mobilier
+// ---------------------------------------------------------------------------
+function buildCollider(house) {
+  const meshes = state.furniture ? house.meshes : house.meshes.filter((m) => house.info.get(m).kind !== 'furniture');
+  return new Collider(meshes, { groundY: house.groundY });
+}
+
+function applyFurnitureVisibility() {
+  const furniture = state.house?.furniture ?? [];
+  $('furniture-opt').hidden = !furniture.length;
+  for (const m of furniture) m.visible = state.furniture;
+}
+
+function setFurniture(on) {
+  state.furniture = on;
+  persist();
+  const house = state.house;
+  if (!house?.furniture.length) return;
+  applyFurnitureVisibility();
+  state.collider.dispose();
+  state.collider = buildCollider(house);
+  const w = state.walker;
+  w.collider = state.collider;
+  // en visite : si un meuble réapparaît sur le visiteur, on le pose à côté
+  if (state.mode === 'walk' && !state.collider.isFree(w.feet, w.body)) {
+    const spot = findSpot(state.collider, house, currentWalkLevel(), w.feet);
+    if (spot) w.teleport(spot);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -875,7 +909,10 @@ function walkFromScreen(clientX, clientY) {
   }
   const look = new THREE.Vector3();
   orbitCam.getWorldDirection(look);
-  enterWalk({ feet: hit.point.clone(), yaw: Math.atan2(-look.x, -look.z) });
+  const feet = hit.point.clone();
+  const info = state.house.info.get(hit.object);
+  if (info.kind === 'furniture') feet.y = state.house.levels[info.level].elevation; // dessus d'un meuble : on se pose à côté
+  enterWalk({ feet, yaw: Math.atan2(-look.x, -look.z) });
 }
 canvas.addEventListener('dblclick', (e) => walkFromScreen(e.clientX, e.clientY));
 
@@ -975,7 +1012,8 @@ function updateHud(force = false) {
   const w = state.walker;
   const lvl = currentWalkLevel();
   const info = w.groundMesh ? house.info.get(w.groundMesh) : null;
-  const room = info ? info.label : 'Extérieur';
+  // monté sur un meuble bas : on reste dans la pièce où l'on était
+  const room = info?.kind === 'furniture' ? hudKey.split('|')[1] || info.label : info ? info.label : 'Extérieur';
   const key = `${lvl}|${room}`;
   if (!force && key === hudKey) return;
   const levelChanged = hudKey.split('|')[0] !== String(lvl);
@@ -1235,6 +1273,8 @@ $('opt-labels').addEventListener('change', (e) => {
   persist();
   applyView();
 });
+$('opt-furniture').checked = state.furniture;
+$('opt-furniture').addEventListener('change', (e) => setFurniture(e.target.checked));
 
 // ---------------------------------------------------------------------------
 // Choix de la maquette, ouverture de fichier, glisser-déposer, rechargement auto

@@ -6,6 +6,8 @@
 //   - les sols d'un niveau sont nommés `<clé>-<pièce>`  (0-salon, 1-suite-parentale…)
 //   - escaliers : nom ou matériau contenant « escalier »
 //   - vitrages : matériau transparent
+//   - mobilier : nom ou matériau contenant « mobilier » / « meuble »  (0-mobilier-bois…)
+//   - doublages : `<clé>-doublages`, traités comme des murs
 // Sans ces conventions, la maquette est traitée comme un niveau unique et les
 // sols sont devinés par leur forme (dalles fines et larges).
 
@@ -14,6 +16,7 @@ import * as THREE from 'three';
 const LEVEL_RE = /^niveau[\s_-]*(.+)$/i;
 const STAIR_RE = /escalier|stair/i;
 const GUARD_RE = /rampe|garde[\s_-]?corps|main[\s_-]?courante|balustr/i;
+const FURNITURE_RE = /mobilier|meuble|furniture/i;
 const EXTERIOR_RE = /toit|terrasse|balcon|loggia|ext[ée]rieur|jardin|cour\b|pergola/i;
 const ANNEX_RE = /garage|cave|local|cellier|buanderie|annexe|chaufferie|grenier/i;
 
@@ -159,7 +162,8 @@ function topSurface(mesh, box) {
  *   root: THREE.Object3D, box: THREE.Box3, groundY: number, defaultLevel: number,
  *   meshes: THREE.Mesh[], floors: object[],
  *   levels: {key:string,label:string,objects:THREE.Object3D[],meshes:THREE.Mesh[],box:THREE.Box3,elevation:number,floors:object[]}[],
- *   info: Map<THREE.Mesh, {kind:'floor'|'stair'|'glass'|'wall', label:string, level:number, area?:number, labelPoint?:THREE.Vector3}>
+ *   furniture: THREE.Mesh[],
+ *   info: Map<THREE.Mesh, {kind:'floor'|'stair'|'glass'|'wall'|'furniture', label:string, level:number, area?:number, labelPoint?:THREE.Vector3}>
  * }}
  */
 export function analyzeHouse(root) {
@@ -220,6 +224,9 @@ export function analyzeHouse(root) {
     let entry;
     if (isGlass(mesh)) {
       entry = { kind: 'glass', label: prettyName(rest || 'Vitrage') };
+    } else if (FURNITURE_RE.test(name) || FURNITURE_RE.test(matNames)) {
+      // mobilier : visible, bloque le passage, mais jamais un sol ni un point de départ
+      entry = { kind: 'furniture', label: prettyName(rest || 'Mobilier') };
     } else if (GUARD_RE.test(name) || GUARD_RE.test(matNames)) {
       entry = { kind: 'wall', label: prettyName(rest) }; // rampe / garde-corps : obstacle, pas une marche
     } else if (STAIR_RE.test(matNames) || (STAIR_RE.test(name) && size.y > 0.6)) {
@@ -282,7 +289,8 @@ export function analyzeHouse(root) {
   const groundY = rdc && rdc.floors.length ? Math.min(...rdc.floors.map((f) => f.box.min.y)) : box.isEmpty() ? 0 : box.min.y;
 
   const floors = levels.flatMap((lv) => lv.floors);
-  return { root, box, groundY, defaultLevel, meshes, floors, levels, info };
+  const furniture = meshes.filter((m) => info.get(m).kind === 'furniture');
+  return { root, box, groundY, defaultLevel, meshes, floors, furniture, levels, info };
 }
 
 /** Index du niveau dans lequel se trouve un point (altitude des pieds). */

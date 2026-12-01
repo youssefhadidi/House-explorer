@@ -83,6 +83,10 @@ Ce sont celles de `models/maison (3).gltf` :
   (vue de dessus, pente comprise, morceaux superposés comptés une seule fois)
 - escaliers : nom ou matériau contenant `escalier`
 - vitrages : matériau transparent (ne portent pas d'ombre)
+- mobilier : nom ou matériau contenant `mobilier` / `meuble`, par ex. `0-mobilier-bois`
+  → bloque le passage mais n'est jamais un sol ni un point de départ ; la case « Mobilier »
+  (visible seulement si la maquette en contient) le masque, et on peut alors traverser l'emplacement des meubles
+- doublages : `<clé du niveau>-doublages` → traités comme des murs
 - sols extérieurs (`terrasse`, `toiture`, `balcon`…) : ignorés pour calculer l'altitude du niveau
 - l'altitude d'un niveau = dessus de sa plus grande dalle intérieure ; le terrain naturel = sous-face des dalles du RDC
 
